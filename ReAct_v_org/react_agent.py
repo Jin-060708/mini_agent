@@ -1,5 +1,12 @@
 import asyncio
 import json
+import os
+
+from status import AgentStatus
+
+
+MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
+TOOL_TIMEOUT_SECONDS = float(os.getenv("AGENT_TOOL_TIMEOUT_SECONDS","60"))
 
 
 READ_ONLY_TOOLS = frozenset(
@@ -13,14 +20,34 @@ READ_ONLY_TOOLS = frozenset(
         "search_file",
     }
 )
+
+WRITE_TOOLS = frozenset({
+    "edit_file",
+    "create_directory",
+    "delete_directory",
+    "create_file",
+    "delete_file",
+    "move_file",
+    "copy_file",
+    "rename_directory",
+    "rename_file",
+    "run_command",
+})
 # from checkpoint import CheckpointStore as checkpoint_store
 
-def think(state, client, tools):
+def think(state: AgentStatus, client, tools: list) -> AgentStatus:
+    """
+    think function: thinking part responses of llm
+
+
+    Raises:
+        OSError: If the server process cannot be spawned.
+    """
 
     print(f"\n===== STEP {state.step} THINK =====")
 
     response = client.chat.completions.create(
-        model="deepseek-flash",
+        model=MODEL,
         messages=state.messages,
         tools=tools
     )
@@ -28,12 +55,14 @@ def think(state, client, tools):
     state.last_message = response.choices[0].message
 
     if not state.last_message.tool_calls:
+        state.messages.append(state.last_message.model_dump())
         state.status = "END"
     else:
         state.status = "ACT"
+
     return state
 
-async def act(state, session):
+async def act(state, session, confirm_tool=None):
 
     print(f"\n===== STEP {state.step} ACT =====")
 
@@ -69,6 +98,24 @@ async def act(state, session):
         results.extend(batch_results)
 
     for tool_call in message.tool_calls:
+
+        tool_name = tool_call.function.name
+
+        if tool_name in WRITE_TOOLS:
+            await flush_reads()
+            approved = False
+
+            if confirm_tool is not None:
+                approved = await confirm_tool(tool_call)
+
+            if not approved:
+                results.append({
+                    "ok": False,
+                    "tool_call_id": tool_call.id,
+                    "result": None,
+                    "error": "用户拒绝执行该写操作",
+                })
+                continue
         if tool_call.function.name in READ_ONLY_TOOLS:
             pending_reads.append(tool_call)
             continue
@@ -97,11 +144,16 @@ def observe(state):
             f"[观察结果] {item['result']}"
         )
 
+        content = json.dumps(
+            item,
+            ensure_ascii = False,
+        )
+
         state.messages.append(
             {
                 "role": "tool",
                 "tool_call_id": item["tool_call_id"],
-                "content": item["result"]
+                "content": content,
             }
         )
     
@@ -140,33 +192,51 @@ async def call_mcp_tool(session, tool_call):
 
     print(f"[参数] {arguments}")
 
-    result = await session.call_tool(
-        tool_name,
-        arguments
+    result = await asyncio.wait_for(
+        session.call_tool(tool_name, arguments),
+        timeout=TOOL_TIMEOUT_SECONDS,
     )
     return result
 
 async def call_tool_and_format_result(session, tool_call):
-    result = await call_mcp_tool(
-        session,
-        tool_call
-    )
+    # try:
+    #     result = await call_mcp_tool(session, tool_call)
+    #     result_text = str(result)
+    # except (json.JSONDecodeError, asyncio.TimeoutError) as exc:
+    #     result_text = f"工具调用失败: {type(exc).__name__}: {exc}"
 
-    print(
-        f"[工具调用结果] {result}"
-    )
+    # print(
+    #     f"[工具调用结果] {result_text}"
+    # )
 
-    return {
-        "tool_call_id": tool_call.id,
-        "result": str(result)
-    }
+    # return {
+    #     "tool_call_id": tool_call.id,
+    #     "result": result_text
+    # }
+
+    try:
+        result = await call_mcp_tool(session, tool_call)
+        return {
+            "ok": True,
+            "tool_call_id": tool_call.id,
+            "result": str(result),
+            "error": None,
+        }
+    except (json.JSONDecodeError, asyncio.TimeoutError) as exc:
+        return {
+            "ok": False,
+            "tool_call_id": tool_call.id,
+            "result": None,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
 
 async def run_agent(state, 
                     client,
                     session, 
                     tools,
                     checkpoint_store,
-                    task_id
+                    task_id,
+                    confirm_tool=None,
                     ):
     while state.status != "END":
         if state.step >= state.max_steps:
@@ -184,7 +254,8 @@ async def run_agent(state,
         elif state.status == "ACT":
             state = await act(
                 state,
-                session
+                session,
+                confirm_tool=confirm_tool,
             )
         elif state.status == "OBSERVE":
             state = observe(

@@ -34,3 +34,8 @@ class AgentStatus:
             last_message=last_message,
             pending_results=data.get("pending_results", []),
         )
+
+    @classmethod
+    def from_checkpoint(cls, data):
+        """Backward-compatible name used by the CLI resume flow."""
+        return cls.from_dict(data)

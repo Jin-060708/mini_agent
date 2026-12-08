@@ -67,14 +67,7 @@ ReAct_v/
   - `mcp`
   - `simpleeval`
 
-当前 `main.py` 默认使用：
-
-```text
-D:/anaconda/envs/mini_agent/python.exe
-```
-
-如果解释器路径不同，需要修改 [main.py](main.py) 中的
-`StdioServerParameters.command`。
+`main.py` 使用当前 Python 解释器启动 MCP 子进程，不再依赖机器上的固定路径。
 
 安装 ReAct_v 直接需要的依赖：
 
@@ -91,23 +84,26 @@ pip install -r ../requirements.txt
 
 ## 配置
 
-在 `ReAct_v/.env` 中配置：
+复制 `.env.example` 为 `.env`，然后配置：
 
 ```dotenv
 DEEPSEEK_API_KEY=your-deepseek-api-key
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-flash
+AGENT_ROOT=.
+AGENT_ALLOW_COMMANDS=false
 ```
 
-ReAct_v 当前只读取 `DEEPSEEK_API_KEY`。如果 `.env` 中同时存在
-`MYSQL_*` 配置，它们不会在本子项目中生效。
+`AGENT_ROOT` 默认为当前项目目录。`run_command` 默认关闭；只有在可信的本地环境中
+明确设置 `AGENT_ALLOW_COMMANDS=true` 才会启用。
 
 ## 运行
 
-必须在 `ReAct_v` 目录中启动，因为 checkpoint 目录使用的是相对路径
-`./checkpoint`：
+可以从任意目录启动：
 
 ```powershell
-cd E:\agent_project\miniagent\ReAct_v
-D:/anaconda/envs/mini_agent/python.exe main.py
+cd E:\agent_project\miniagent\ReAct_v_org
+python main.py
 ```
 
 启动后会显示最近修改过的已保存话题：
@@ -248,57 +244,44 @@ D:/anaconda/envs/mini_agent/python.exe -m unittest discover -s tests -v
 
 ### 当前测试状态
 
-`test_tool_concurrency.py` 当前通过。
-
-`test_checkpoint_resume.py` 当前有两处失败：
-
-```text
-TypeError: CheckpointStore() takes no arguments
-```
-
-原因是测试使用 `CheckpointStore(temp_dir)` 指定临时目录，而当前
-`checkpoint.py` 的 `CheckpointStore` 还没有构造函数参数，始终使用固定的
-`./checkpoint`。修复该类后才能让恢复测试通过。
+使用已安装依赖运行 `python -m unittest discover -s tests -v`，当前 4 项测试全部通过。
 
 ## 安全边界
 
 这里有一个必须明确的区别：
 
 - `_safe_path()` 会把路径限制在 `agent.py` 中配置的 `ROOT` 内。
-- `ROOT` 当前硬编码为 `E:/agent_project/miniagent`。
+- `ROOT` 默认是当前项目目录，也可以通过 `AGENT_ROOT` 配置。
 - `read_file`、`edit_file`、`create_file`、`delete_file`、
   `create_directory`、`delete_directory`、`list_*` 和 `search_file`
   使用了该限制。
-- `move_file` 和 `copy_file` 当前没有调用 `_safe_path()`。
-- `rename_file` 只检查源路径，没有检查目标路径。
-- `run_command` 使用 `shell=True`，没有文件系统沙箱，理论上可以访问整台机器。
+- `move_file`、`copy_file` 和 `rename_file` 的源和目标都会调用 `_safe_path()`。
+- `run_command` 默认禁用；启用后仍应只在可信本地环境使用，因为 shell 本身没有完整沙箱。
 
-因此，当前版本中的 `run_command`、`move_file`、`copy_file` 和
-`rename_file` 不能视为安全沙箱工具。若运行不可信提示词，应优先收紧这些
-实现或移除工具。
+不要对不可信提示词启用 `run_command`。文件工具仍然只允许访问 `AGENT_ROOT` 内的路径。
 
 ## 常见问题
 
 ### `ModuleNotFoundError`
 
-说明使用了错误的 Python 解释器。请使用：
+说明当前 Python 环境没有安装项目依赖。请先安装：
 
 ```powershell
-D:/anaconda/envs/mini_agent/python.exe main.py
+pip install openai python-dotenv mcp simpleeval
 ```
 
 或先激活 `mini_agent` 环境。
 
 ### `DEEPSEEK_API_KEY` 缺失或鉴权失败
 
-检查 `.env` 是否位于 `ReAct_v` 目录，并确认 Key 有效。
+检查 `.env` 是否位于本项目目录，并确认 Key 有效。
 
 ### MCP `Connection closed`
 
 通常是子进程启动失败。检查：
 
-- `main.py` 中的 Python 路径是否正确。
-- `agent.py` 是否位于 `ReAct_v` 目录。
+- 当前 Python 环境是否安装 `mcp`。
+- `agent.py` 是否位于本项目目录。
 - `mcp` 和 `simpleeval` 是否已安装。
 
 ### 文件工具报“路径越界”
@@ -308,7 +291,7 @@ D:/anaconda/envs/mini_agent/python.exe main.py
 
 ### 找不到历史 checkpoint
 
-确认从 `ReAct_v` 目录启动，而不是从上一级目录启动。当前路径依赖工作目录。
+确认 `checkpoint` 目录可写，并检查 `AGENT_ROOT` 是否指向预期目录。
 
 ### Windows 命令输出乱码
 
@@ -317,9 +300,8 @@ D:/anaconda/envs/mini_agent/python.exe main.py
 
 ## 已知限制
 
-- checkpoint 使用普通 `write_text()`，写入过程中崩溃可能留下不完整 JSON。
-- checkpoint 文件名直接使用 `task_id`，没有额外清理非法路径字符。
+- checkpoint 使用临时文件加原子替换，降低写入中断造成损坏的概率。
+- `task_id` 只允许安全的文件名字符，并由输入内容生成可读名称和哈希后缀。
 - 工具副作用不保证恰好一次。
-- `run_command` 没有沙箱隔离。
-- Python 解释器路径和文件工具根目录使用了机器相关硬编码路径。
+- `run_command` 在显式启用后仍不具备完整沙箱隔离。
 - 没有做token限制，可能超出模型能力。

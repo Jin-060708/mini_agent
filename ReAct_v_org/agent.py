@@ -1,4 +1,5 @@
 import datetime
+import os
 import shutil
 
 from mcp.server.mcpserver import MCPServer
@@ -6,7 +7,17 @@ from simpleeval import simple_eval
 from pathlib import Path
 
 mcp = MCPServer("my-tools")
-ROOT = Path("e:/agent_project/miniagent").resolve()
+configured_root = os.getenv("AGENT_ROOT")
+if configured_root:
+    configured_path = Path(configured_root).expanduser()
+    if not configured_path.is_absolute():
+        configured_path = Path(__file__).parent / configured_path
+    ROOT = configured_path.resolve()
+else:
+    ROOT = Path(__file__).parent.resolve()
+ALLOW_COMMANDS = os.getenv("AGENT_ALLOW_COMMANDS", "false").lower() in {
+    "1", "true", "yes", "on"
+}
 
 def _safe_path(file_path: str) -> Path:
     p = (ROOT / file_path).resolve()
@@ -73,12 +84,16 @@ def delete_file(file_path: str) -> str:
 @mcp.tool()
 def move_file(src: str, dst: str) -> str:
     """移动文件"""
-    shutil.move(src, dst)
+    source = _safe_path(src)
+    target = _safe_path(dst)
+    shutil.move(str(source), str(target))
     return f"文件已移动: {src} -> {dst}"
 
 @mcp.tool()
 def copy_file(src: str, dst: str) -> str:
-    shutil.copy(src, dst)
+    source = _safe_path(src)
+    target = _safe_path(dst)
+    shutil.copy(str(source), str(target))
     return f"文件已复制: {src} -> {dst}"
 
 @mcp.tool()
@@ -93,7 +108,8 @@ def rename_directory(src: str, dst: str) -> str:
 def rename_file(src: str, dst: str) -> str:
     """重命名文件"""
     p = _safe_path(src)
-    shutil.move(str(p), dst)
+    q = _safe_path(dst)
+    shutil.move(str(p), str(q))
     return f"文件已重命名: {src} -> {dst}"
 
 @mcp.tool()
@@ -129,6 +145,9 @@ def search_file(file_path: str) -> str:
 @mcp.tool()
 def run_command(command: str) -> str:
     """在项目目录执行 shell 命令"""
+    if not ALLOW_COMMANDS:
+        return "run_command 已禁用，请设置 AGENT_ALLOW_COMMANDS=true 后再使用"
+
     import subprocess
     result = subprocess.run(
         command, shell=True, cwd=ROOT,

@@ -68,6 +68,9 @@ class TrackingSession:
 
 
 class ToolConcurrencyTest(unittest.IsolatedAsyncioTestCase):
+    async def approve_write(self, _tool_call):
+        return True
+
     async def test_consecutive_reads_run_concurrently(self):
         tool_calls = [
             FakeToolCall("read-1", "read_file", {"call_id": "read-1"}),
@@ -116,7 +119,7 @@ class ToolConcurrencyTest(unittest.IsolatedAsyncioTestCase):
             last_message=FakeMessage(tool_calls),
         )
 
-        await act(state, session)
+        await act(state, session, confirm_tool=self.approve_write)
 
         self.assertEqual(session.max_active_calls, 1)
         self.assertLess(

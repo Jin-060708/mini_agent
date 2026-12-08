@@ -1,5 +1,8 @@
 import asyncio
+import hashlib
 import os
+import re
+import sys
 from status import AgentStatus
 
 from openai import OpenAI
@@ -12,15 +15,41 @@ from checkpoint import CheckpointStore
 
 load_dotenv(Path(__file__).parent / ".env")
 
+api_key = os.getenv("DEEPSEEK_API_KEY")
+if not api_key:
+    raise RuntimeError("缺少 DEEPSEEK_API_KEY，请在 .env 或环境变量中配置")
+
 client = OpenAI(
-    api_key=os.getenv("DEEPSEEK_API_KEY"),
-    base_url="https://api.deepseek.com"
+    api_key=api_key,
+    base_url=os.getenv("DEEPSEEK_BASE_URL"),
+    timeout=60,
+    max_retries=2
 )
 
 server_params = StdioServerParameters(
-    command="D:/anaconda/envs/mini_agent/python.exe",
-    args=["agent.py"]
+    command=sys.executable,
+    args=[str(Path(__file__).with_name("agent.py"))]
 )
+
+async def confirm_tool_call(tool_call):
+    tool_name = tool_call.function.name
+    arguments = tool_call.function.arguments or "{}"
+
+    answer = await asyncio.to_thread(
+        input,
+        f"\n即将执行写操作 {tool_name}\n"
+        f"参数: {arguments}\n"
+        "确认执行？[y/N]: ",
+    )
+
+    return answer.strip().lower() in {"y", "yes"}
+
+def make_task_id(user_input):
+    normalized = " ".join(user_input.split())
+    readable = re.sub(r"[^\w.-]+", "_", normalized, flags=re.UNICODE).strip("._")
+    readable = readable[:60] or "task"
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:8]
+    return f"{readable}-{digest}"
 
 def choose_initial_task(checkpoint_store):
     records = checkpoint_store.list_all()
@@ -64,13 +93,12 @@ def choose_initial_task(checkpoint_store):
             print("编号不存在，请重新输入。")
             continue
 
-        # 不是编号：作为新需求
         messages = [{
             "role": "user",
             "content": user_input,
         }]
 
-        task_id = user_input.split(" ")[0].lower().replace(" ", "_")
+        task_id = make_task_id(user_input)
         status = AgentStatus(messages)
 
         print(f"[new] 新建话题：{task_id}")
@@ -177,7 +205,8 @@ async def main():
                     checkpoint_store,
                     # task_id=messages[0]["content"].split(" ")[0].lower().replace(
                     #     " ", "_"
-                    task_id=task_id
+                    task_id=task_id,
+                    confirm_tool=confirm_tool_call
                 )
 
                 # messages = status.messages
